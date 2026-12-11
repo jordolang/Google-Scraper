@@ -8,6 +8,18 @@ name: macOS App
 # version.yml calls this workflow after it tags a release, for the same reason
 # as the Windows one: GitHub starts no workflow run for a tag pushed with
 # GITHUB_TOKEN, so a tag trigger would never fire.
+#
+# Signing is optional and driven by repository secrets (docs/MAC_SIGNING.md):
+#
+#   MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD
+#       The Developer ID Application certificate. With these, every binary is
+#       signed with it and the hardened runtime. Without them the build is
+#       ad-hoc signed, exactly as before.
+#   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
+#     or APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID
+#       Notarisation. Release builds (and manual runs) send the app and the
+#       .dmg to Apple and staple the tickets, so Gatekeeper opens them with no
+#       warning. Pull requests sign but skip notarising, which takes minutes.
 
 on:
   push:
@@ -47,6 +59,11 @@ on:
         type: string
         required: false
         default: ""
+      notarize:
+        description: "Notarise with Apple when the signing secrets are set."
+        type: boolean
+        required: false
+        default: true
   workflow_call:
     inputs:
       tag:
@@ -80,6 +97,7 @@ jobs:
       BUNDLE: "Local Lead Scraper Pro.app"
       ASSET: LocalLeadScraperPro-macos-${{ matrix.arch }}.zip
       DMG: LocalLeadScraperPro-macos-${{ matrix.arch }}.dmg
+      KEYCHAIN: ${{ github.workspace }}/../signing.keychain-db
 
     steps:
       - uses: actions/checkout@v4
@@ -99,7 +117,58 @@ jobs:
       - name: Smoke-test the UI offscreen
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest tests/test_gui.py tests/test_gui_flow.py -q
+        run: pytest tests/test_gui.py tests/test_gui_flow.py tests/test_macos_sign.py -q
+
+      - name: Set up code signing
+        # Imports the Developer ID certificate into a throwaway keychain and
+        # exports its identity for the steps below. No certificate (a fork, or
+        # before the secrets are added) leaves the build ad-hoc signed.
+        id: signing
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          WANT_NOTARY: ${{ env.RELEASE_TAG != '' || (github.event_name == 'workflow_dispatch' && inputs.notarize) }}
+        run: |
+          if [ -z "$P12_BASE64" ]; then
+            echo "::notice::No MACOS_CERTIFICATE_P12_BASE64 secret: building ad-hoc signed (unsigned), as before."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain_pass="$(openssl rand -base64 24)"
+          cert="$RUNNER_TEMP/developer-id.p12"
+          echo "$P12_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_pass" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$keychain_pass" "$KEYCHAIN"
+          security import "$cert" -k "$KEYCHAIN" -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_pass" "$KEYCHAIN" > /dev/null
+          # Put it on the search list so codesign (and PyInstaller) find it.
+          security list-keychains -d user -s "$KEYCHAIN" \
+            $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$KEYCHAIN" \
+            | awk '/Developer ID Application/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate in MACOS_CERTIFICATE_P12_BASE64 is not a Developer ID Application certificate, or the .p12 has no private key in it."
+            security find-identity -v -p codesigning "$KEYCHAIN" >&2
+            exit 1
+          fi
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep "$identity"
+          echo "MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          if [ "$WANT_NOTARY" != "true" ]; then
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_API_KEY" = "true" ] || [ "$HAS_APPLE_ID" = "true" ]; then
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Signed, but not notarised: add APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER_ID (or APPLE_ID, APPLE_APP_PASSWORD and APPLE_TEAM_ID)."
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Generate the icons
         run: python packaging/make_icon.py
@@ -109,7 +178,16 @@ jobs:
         # come from one snapshot revision, so they always match.
         run: python packaging/fetch_chromium.py --platform ${{ matrix.chromium }}
 
+      - name: Sign the browser payload
+        # The bundled Chromium is only ad-hoc signed by its builders, and the
+        # notary service looks inside the payload zip, so it is re-signed
+        # with the Developer ID before it goes into the app.
+        if: steps.signing.outputs.signed == 'true'
+        run: python packaging/macos_sign.py payload
+
       - name: Build the app bundle
+        # With MACOS_SIGNING_IDENTITY set, the spec signs every collected
+        # library and the executable with it and the hardened runtime.
         run: pyinstaller --clean --noconfirm packaging/LocalLeadScraperPro.spec
 
       - name: Add the browser payload
@@ -134,6 +212,19 @@ jobs:
           # build that cannot scrape fails here rather than on someone's Mac.
           "$binary" --selftest --with-browser
 
+      - name: Notarise the app
+        # Sends the bundle to Apple and staples the ticket to it, so the app
+        # opens without a network check even once it is out of the .dmg.
+        if: steps.signing.outputs.notarize == 'true'
+        env: &notary
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: python packaging/macos_sign.py notarize "dist/$BUNDLE"
+
       - name: Zip the bundle
         # A .app is a directory; releases carry single files, and zip is what
         # preserves the executable bit and the bundle structure.
@@ -147,11 +238,43 @@ jobs:
         # The .dmg is what a Mac user downloads: it opens to the app, an
         # Applications shortcut and the first-launch steps. create-dmg lays
         # the window out; make_dmg.py falls back to a plain image without it.
+        env:
+          NOTARIZED: ${{ steps.signing.outputs.notarize }}
         run: |
           brew install create-dmg || echo "create-dmg unavailable; plain dmg"
-          python packaging/make_dmg.py "dist/$BUNDLE" "$DMG"
+          signed=""
+          if [ "$NOTARIZED" = "true" ]; then signed="--signed"; fi
+          python packaging/make_dmg.py $signed "dist/$BUNDLE" "$DMG"
           hdiutil verify "$DMG"
           echo "packed $DMG ($(du -h "$DMG" | cut -f1))"
+
+      - name: Sign the disk image
+        if: steps.signing.outputs.signed == 'true'
+        run: python packaging/macos_sign.py file "$DMG"
+
+      - name: Notarise the disk image
+        if: steps.signing.outputs.notarize == 'true'
+        env: *notary
+        run: python packaging/macos_sign.py notarize "$DMG"
+
+      - name: Check Gatekeeper accepts the download
+        # What a user's Mac decides on first open: the .dmg as a download, and
+        # the app inside it. Fails the build rather than publishing a release
+        # that would warn.
+        if: steps.signing.outputs.notarize == 'true'
+        run: |
+          spctl --assess --type open --context context:primary-signature -vvv "$DMG"
+          spctl --assess --type execute -vvv "dist/$BUNDLE"
+          xcrun stapler validate "$DMG"
+          xcrun stapler validate "dist/$BUNDLE"
+          mount="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$DMG" > /dev/null
+          spctl --assess --type execute -vvv "$mount/$BUNDLE"
+          hdiutil detach "$mount" > /dev/null
+          {
+            echo "### macOS ${{ matrix.arch }}"
+            echo "Signed with Developer ID, notarised and stapled. Gatekeeper accepts the .dmg and the app."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -174,3 +297,7 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove the signing keychain
+        if: always() && steps.signing.outputs.signed == 'true'
+        run: security delete-keychain "$KEYCHAIN" || true

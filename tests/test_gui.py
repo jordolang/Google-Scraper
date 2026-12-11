@@ -1087,3 +1087,18 @@ def test_dmg_background_renders(tmp_path):
     assert (image.width(), image.height()) == (make_dmg.WIDTH, make_dmg.HEIGHT)
     readme = make_dmg.write_readme(tmp_path).read_text()
     assert "Open Anyway" in readme
+
+
+def test_dmg_for_a_notarised_app_drops_the_open_anyway_steps(tmp_path):
+    """A signed, notarised build opens normally, so the image says so."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "make_dmg", Path(__file__).resolve().parent.parent / "packaging" / "make_dmg.py")
+    make_dmg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_dmg)
+    out = make_dmg.render_background(tmp_path / "bg.png", signed=True)
+    assert out.exists()
+    readme = make_dmg.write_readme(tmp_path, signed=True).read_text()
+    assert "Open Anyway" not in readme
+    assert "notarised" in readme

@@ -370,7 +370,7 @@ def _unpack(archive: "zipfile.ZipFile", destination: Path) -> None:
 
 
 def _resign(app: Path, say) -> None:
-    """Re-sign an unpacked .app, ad-hoc.
+    """Re-sign an unpacked .app ad-hoc, unless its signature already holds.
 
     Apple Silicon refuses to run a binary whose signature does not match its
     contents, and unpacking rewrites every file. The browser ships ad-hoc
@@ -386,6 +386,19 @@ def _resign(app: Path, say) -> None:
     codesign = _shutil.which("codesign")
     if not codesign:
         return
+    try:
+        # A release build ships the browser signed with the Developer ID and
+        # notarised. That signature survives the unpack intact, and replacing
+        # it with an ad-hoc one would throw it away, so leave a bundle that
+        # already verifies exactly as it is.
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+        check = subprocess.run(  # noqa: S603
+            [codesign, "--verify", "--deep", "--strict", str(app)],
+            capture_output=True, text=True, timeout=300, check=False)
+        if check.returncode == 0:
+            return
+    except Exception:  # noqa: BLE001 - fall through to re-signing
+        pass
     try:
         # codesign is whatever shutil.which resolved that fixed name to, and
         # app is a folder this module chose under the user's own data dir —

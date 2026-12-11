@@ -42,8 +42,15 @@ FIRST_LAUNCH = (
     "System Settings → Privacy & Security and click Open Anyway.",
 )
 
+#: Shown instead when the app is signed with a Developer ID and notarised:
+#: Gatekeeper then opens it like any other download, so there is no extra step.
+FIRST_LAUNCH_SIGNED = (
+    "Signed and notarised by Apple,",
+    "so it opens like any other app.",
+)
 
-def render_background(path: Path, scale: int = 1) -> Path:
+
+def render_background(path: Path, scale: int = 1, signed: bool = False) -> Path:
     """Draw the window background (and a @2x copy when ``scale`` is 2)."""
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
@@ -91,7 +98,7 @@ def render_background(path: Path, scale: int = 1) -> Path:
     small.setPixelSize(12)
     painter.setFont(small)
     painter.setPen(QColor("#475569"))
-    for index, line in enumerate(FIRST_LAUNCH):
+    for index, line in enumerate(FIRST_LAUNCH_SIGNED if signed else FIRST_LAUNCH):
         painter.drawText(QRectF(0, 350 + index * 20, WIDTH, 20), Qt.AlignCenter, line)
     painter.end()
 
@@ -113,8 +120,17 @@ def _plain_dmg(app: Path, out: Path, readme: Path) -> None:
                         str(stage), "-ov", "-format", "UDZO", str(out)], check=True)
 
 
-def write_readme(folder: Path) -> Path:
+def write_readme(folder: Path, signed: bool = False) -> Path:
     readme = folder / "Read Me First.txt"
+    if signed:
+        readme.write_text(
+            f"{VOLUME}\n\n"
+            "1. Drag the app onto the Applications folder.\n"
+            "2. Open it from Applications.\n\n"
+            "The app is signed with an Apple Developer ID and notarised by\n"
+            "Apple, so macOS opens it without any extra steps.\n",
+            encoding="utf-8")
+        return readme
     readme.write_text(
         f"{VOLUME}\n\n"
         "1. Drag the app onto the Applications folder.\n"
@@ -127,14 +143,14 @@ def write_readme(folder: Path) -> Path:
     return readme
 
 
-def make_dmg(app: Path, out: Path) -> Path:
+def make_dmg(app: Path, out: Path, signed: bool = False) -> Path:
     if not app.is_dir():
         raise SystemExit(f"{app} is not an app bundle")
     out.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        background = render_background(tmp / "background.png")
-        readme = write_readme(tmp)
+        background = render_background(tmp / "background.png", signed=signed)
+        readme = write_readme(tmp, signed=signed)
         tool = shutil.which("create-dmg")
         if tool:
             stage = tmp / "stage"
@@ -169,15 +185,17 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("app", nargs="?", help="path to the .app bundle")
     parser.add_argument("out", nargs="?", help="the .dmg to write")
+    parser.add_argument("--signed", action="store_true",
+                        help="the app is notarised: drop the Open Anyway steps")
     parser.add_argument("--background-only", metavar="PNG",
                         help="just render the window background to PNG")
     args = parser.parse_args(argv)
     if args.background_only:
-        print(render_background(Path(args.background_only)))
+        print(render_background(Path(args.background_only), signed=args.signed))
         return 0
     if not (args.app and args.out):
         parser.error("give the .app bundle and the .dmg to write")
-    print(make_dmg(Path(args.app), Path(args.out)))
+    print(make_dmg(Path(args.app), Path(args.out), signed=args.signed))
     return 0
 
 

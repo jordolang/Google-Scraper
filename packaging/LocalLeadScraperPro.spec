@@ -27,6 +27,17 @@ def rooted(*parts):
     return os.path.join(ROOT, *parts)
 
 
+# A Developer ID identity, when the release build has one in its keychain
+# (see packaging/macos_sign.py). PyInstaller then signs every library it
+# collects, and the executable, with it and the hardened runtime — which the
+# notary service needs, and which a one-file build cannot get afterwards,
+# because those libraries live inside its archive. Unset, it is ad-hoc as ever.
+SIGNING_IDENTITY = (os.environ.get("MACOS_SIGNING_IDENTITY", "").strip() or None
+                    if MACOS else None)
+ENTITLEMENTS = (os.path.join(SPEC_DIR, "entitlements", "app.plist")
+                if SIGNING_IDENTITY else None)
+
+
 # Assets the app reads at runtime. The editable ones are copied out to
 # %LOCALAPPDATA%\LocalLeadScraperPro on first launch (see gui/runtime.py).
 datas = [
@@ -134,8 +145,8 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    codesign_identity=SIGNING_IDENTITY,
+    entitlements_file=ENTITLEMENTS,
     # Each platform wants its own icon format, and VERSIONINFO is a Windows
     # resource — PyInstaller ignores it elsewhere, but be explicit.
     icon=os.path.join(SPEC_DIR, "app_icon.icns" if MACOS else "app_icon.ico"),
