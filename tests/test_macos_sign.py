@@ -58,6 +58,15 @@ def test_signs_the_inside_of_a_bundle_before_the_bundle(tmp_path):
     assert order[-1] == app
 
 
+def test_signs_a_loose_tool_given_as_the_root(tmp_path):
+    sign = load()
+    driver = macho(tmp_path / "chromedriver")
+    assert sign.signing_order(driver) == [driver]
+    notes = tmp_path / "LICENSE"
+    notes.write_text("BSD")
+    assert sign.signing_order(notes) == []
+
+
 def test_skips_symlinks(tmp_path):
     sign = load()
     framework = tmp_path / "X.framework"

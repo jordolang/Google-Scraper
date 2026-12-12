@@ -19,7 +19,7 @@ name: macOS App
 #     or APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID
 #       Notarisation. Release builds (and manual runs) send the app and the
 #       .dmg to Apple and staple the tickets, so Gatekeeper opens them with no
-#       warning. Pull requests sign but skip notarising, which takes minutes.
+#       warning. Pull requests are never signed: PR code must not get the key.
 
 on:
   push:
@@ -89,7 +89,8 @@ jobs:
             chromium: Mac_Arm
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.arch }})
-    timeout-minutes: 60
+    # Two notarisation round trips (app, then .dmg) on top of the build.
+    timeout-minutes: 120
     permissions:
       contents: write  # to publish the release
     env:
@@ -125,12 +126,22 @@ jobs:
         # before the secrets are added) leaves the build ad-hoc signed.
         id: signing
         env:
-          P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          EVENT: ${{ github.event_name }}
+          P12_BASE64: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_P12_BASE64 || '' }}
+          P12_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
           HAS_API_KEY: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
           HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
           WANT_NOTARY: ${{ env.RELEASE_TAG != '' || (github.event_name == 'workflow_dispatch' && inputs.notarize) }}
         run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            # Pull request code is not trusted with the release identity: it
+            # could change what gets signed. Only main, releases and manual
+            # runs see the certificate.
+            echo "::notice::Pull request build: not signing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$P12_BASE64" ]; then
             echo "::notice::No MACOS_CERTIFICATE_P12_BASE64 secret: building ad-hoc signed (unsigned), as before."
             echo "signed=false" >> "$GITHUB_OUTPUT"

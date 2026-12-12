@@ -139,8 +139,8 @@ the Desktop. Keep the backup of the `.p8` from step 2A.
    fails the build if it does not.
 
 Notarising happens on release builds and on manual runs (**Actions → macOS App
-→ Run workflow**). Pull request builds are signed but not notarised, to keep
-them fast. If only the certificate secrets are set, releases are signed but not
+→ Run workflow**). Pull request builds are never signed, so code in a pull
+request can't use your certificate. If only the certificate secrets are set, releases are signed but not
 notarised, and the run shows a warning saying which secrets are missing.
 
 ## Checking a download yourself

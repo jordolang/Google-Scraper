@@ -88,6 +88,9 @@ def signing_order(root: Path) -> list:
     bundle itself, which makes "deepest path first" the right order. Symlinks
     are skipped: they point at something that is signed in its own right.
     """
+    if root.is_file() and not root.is_symlink():
+        # A loose tool at the top of an archive, such as chromedriver.
+        return [root] if is_macho(root) else []
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
         here = Path(folder)
