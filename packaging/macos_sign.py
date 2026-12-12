@@ -226,7 +226,7 @@ def notarize(target: Path) -> int:
         print(f"submitting {target.name} for notarisation…", flush=True)
         result = subprocess.run(
             ["xcrun", "notarytool", "submit", str(upload), *auth,
-             "--wait", "--timeout", "2h", "--output-format", "json"],
+             "--wait", "--timeout", "50m", "--output-format", "json"],
             capture_output=True, text=True)
         print(result.stdout)
         if result.stderr:

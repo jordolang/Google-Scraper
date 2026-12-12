@@ -89,7 +89,8 @@ jobs:
             chromium: Mac_Arm
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.arch }})
-    # Two notarisation round trips (app, then .dmg) on top of the build.
+    # Two notarisation waits (app, then .dmg; 50 minutes each at most) on top
+    # of the build.
     timeout-minutes: 120
     permissions:
       contents: write  # to publish the release
