@@ -11,6 +11,11 @@ The bump is driven by the commit subject: `feat:` is a feature, everything else
 (`fix:`, `docs:`, `chore:`, `refactor:`…) is a fix-level change. See
 [Versioning](README.md#️-versioning) for the full rules.
 
+## [1.18] - 2026-12-12
+
+### Added
+- sign with Developer ID, notarize and staple the Mac release (#27)
+
 ## [1.17] - 2026-12-12
 
 ### Added
