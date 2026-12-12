@@ -244,6 +244,14 @@ class EmailMessage:
     # This recipient's own unsubscribe link, for the List-Unsubscribe header.
     # Blank means the sender's shared setting.
     unsubscribe_url: str = ""
+    # Outreach bookkeeping (lead_db / tracking): the random token its tracking
+    # links carry, its Message-ID, which step of the sequence it is (0 = the
+    # first email, 1+ = follow-ups) and, for a follow-up, the Message-ID of the
+    # first email it replies to.
+    token: str = ""
+    message_id: str = ""
+    step: int = 0
+    in_reply_to: str = ""
 
     @property
     def label(self) -> str:

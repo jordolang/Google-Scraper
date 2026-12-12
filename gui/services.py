@@ -89,6 +89,60 @@ def make_pipeline(settings: Dict) -> Pipeline:
     return GuiLivePipeline(**kwargs)
 
 
+def make_tracker(settings: Dict):
+    """The open/click tracker for the deployed vercel/ site (may be unconfigured)."""
+    from tracking import Tracker
+
+    runtime.load_env()
+    return Tracker(url=settings.get("unsubscribe_site") or "")
+
+
+def split_locations(text: str) -> List[str]:
+    """Several searches in one run: one location per line, or separated by ";".
+
+    Commas stay inside a location ("Columbus, Ohio") — only lines and
+    semicolons split. Bare US zip codes may also be separated by commas or
+    spaces ("43215, 43085 43017").
+    """
+    parts: List[str] = []
+    for chunk in re.split(r"[;\n]", text or ""):
+        chunk = " ".join(chunk.split())
+        if not chunk:
+            continue
+        if re.fullmatch(r"\d{5}(?:[\s,]+\d{5})+", chunk):
+            parts.extend(re.findall(r"\d{5}", chunk))
+        else:
+            parts.append(chunk)
+    seen: List[str] = []
+    for part in parts:
+        if part.lower() not in {s.lower() for s in seen}:
+            seen.append(part)
+    return seen
+
+
+def score_leads(leads, *, use_pagespeed: bool = True, progress=None, on_event=None):
+    """Score each lead's website and rank it; runs on a worker thread.
+
+    Emits ``("scored", lead, result)`` per business so the table fills in as
+    the run goes. Returns how many were scored.
+    """
+    import lead_score
+    import site_score
+
+    total = len(leads)
+    for index, lead in enumerate(leads, 1):
+        if progress:
+            progress(f"[{index}/{total}] checking {lead.business.website or 'no website'}"
+                     f" — {lead.business.name}")
+        result = site_score.score_business(lead.business, use_pagespeed=use_pagespeed)
+        lead.site_score = result.score
+        lead.site_result = result
+        lead.lead_score = lead_score.lead_score(lead.business, result.score)
+        if on_event:
+            on_event(("scored", lead, result))
+    return {"scored": total}
+
+
 def scroll_budget(max_results: int) -> int:
     """How many feed scrolls it takes to surface ``max_results`` listings."""
     if max_results <= 0:

@@ -30,6 +30,28 @@ class Lead:
     notes: str = ""
     call_status: str = ""  # "" | called | follow-up | not interested | won
     history: List[str] = field(default_factory=list)
+    # Website check (site_score.SiteScore) and prospect ranking
+    # (lead_score), filled in by "Score Websites".
+    site_score: Optional[int] = None
+    site_result: object = None
+    lead_score: Optional[int] = None
+    # Where this business stands in the lead database ("new", "emailed",
+    # "replied"…), so every screen can show who was contacted before.
+    status: str = "new"
+
+    @property
+    def site_label(self) -> str:
+        if self.site_score is None:
+            return ""
+        return f"{self.site_score} {getattr(self.site_result, 'grade', '')}".strip()
+
+    def rank(self) -> int:
+        """Lead score, computed on demand when nothing stored it yet."""
+        if self.lead_score is None:
+            import lead_score
+
+            self.lead_score = lead_score.lead_score(self.business, self.site_score)
+        return self.lead_score
 
     @property
     def key(self) -> str:
@@ -54,6 +76,7 @@ class AppState(QObject):
     settings_changed = Signal()
     logged = Signal(str, str)       # (source, line) for the Logs page
     status_changed = Signal(str)    # sidebar status text
+    crm_changed = Signal()          # the lead database changed
 
     def __init__(self) -> None:
         super().__init__()
@@ -73,6 +96,39 @@ class AppState(QObject):
             "clicked": 0, "replied": 0, "bounced": 0,
         }
         self.started_at = datetime.now()
+        self._db = None
+
+    # -- lead database ----------------------------------------------------
+    @property
+    def db(self):
+        """The lead database (leads.sqlite3 in the app's data folder)."""
+        if self._db is None:
+            from lead_db import LeadDB
+
+            from . import runtime
+
+            self._db = LeadDB(runtime.app_data_dir() / "leads.sqlite3")
+        return self._db
+
+    def outreach(self):
+        """Outreach bookkeeping wired to the current settings."""
+        from outreach import Outreach
+
+        return Outreach(self.db, self.settings, services.make_tracker(self.settings))
+
+    def sync_statuses(self, leads: Optional[Iterable[Lead]] = None) -> None:
+        """Refresh each lead's status from the database."""
+        leads = list(self.leads if leads is None else leads)
+        if not leads:
+            return
+        try:
+            known = self.db.statuses_for(lead.key for lead in leads)
+        except Exception:  # noqa: BLE001 - a locked or broken file must not crash the UI
+            return
+        for lead in leads:
+            lead.status = known.get(lead.key, "new")
+            if lead.status in ("emailed", "replied", "won", "not_interested", "bounced"):
+                lead.business.emailed = True
 
     # -- settings ---------------------------------------------------------
     def update_settings(self, **values) -> Optional[Path]:
@@ -134,6 +190,12 @@ class AppState(QObject):
             self.leads.append(lead)
             added.append(lead)
         if added:
+            try:
+                for lead in added:
+                    self.db.upsert_business(lead.business, industry=lead.industry)
+            except Exception as exc:  # noqa: BLE001 - keep the results either way
+                self.log("database", f"Could not save leads: {exc}")
+            self.sync_statuses(added)
             self.leads_changed.emit()
         return added
 

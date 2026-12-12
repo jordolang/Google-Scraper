@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QGridLayout, QDoubleSpinBox, QHBoxLayout, QInputDialog, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QSpinBox, QSplitter,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter,
     QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -123,7 +123,14 @@ class EmailCampaigns(QWidget):
 
         body = QHBoxLayout()
         body.setSpacing(12)
-        body.addWidget(self._build_setup(), 3)
+        # The setup column is taller than a laptop screen leaves room for:
+        # scroll it rather than squash every field to a sliver.
+        setup_scroll = QScrollArea()
+        setup_scroll.setWidgetResizable(True)
+        setup_scroll.setFrameShape(QScrollArea.NoFrame)
+        setup_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        setup_scroll.setWidget(self._build_setup())
+        body.addWidget(setup_scroll, 3)
         body.addWidget(self._build_recipients(), 5)
         layout.addLayout(body, 1)
         bottom = QHBoxLayout()
@@ -177,6 +184,14 @@ class EmailCampaigns(QWidget):
         self.auto_previews = checkbox(
             "Make a website preview for each business before sending",
             bool(settings.get("auto_previews", False)))
+        self.include_audit = checkbox(
+            "Quote the website score and link the free report",
+            bool(settings.get("include_audit_link", True)))
+        self.include_audit.setToolTip(
+            "For businesses scored with “Score Websites”, the email says what their "
+            "site scored and links a one-page report. Opening it shows up as a "
+            "report view on the Lead Pipeline page. Needs the unsubscribe site "
+            "and Vercel Blob token from Settings.")
         self.auto_previews.setToolTip(
             "Uses Higgsfield to draw a screenshot of a new website for each "
             "business that has no preview yet, and puts it at the top of its "
@@ -197,6 +212,10 @@ class EmailCampaigns(QWidget):
         self.daily_limit.setRange(1, 5000)
         self.daily_limit.setValue(int(settings.get("daily_limit", 50)))
         self.daily_limit.setSuffix(" emails/day")
+        self.daily_limit.setToolTip(
+            "The most emails a day once warmed up. Warm-up (Settings → Sending "
+            "Schedule) starts lower and grows each week.")
+        self.plan_label = hint("", wrap=True)
 
         self.test_email = QLineEdit(str(
             settings.get("test_email") or settings.get("reply_to")
@@ -227,6 +246,7 @@ class EmailCampaigns(QWidget):
         image_row.addLayout(image_column)
         card.add_layout(image_row)
         card.add(self.auto_previews)
+        card.add(self.include_audit)
         card.add(h_line())
         card.add(section_heading("Send Options"))
         for label, widget in (
@@ -262,8 +282,9 @@ class EmailCampaigns(QWidget):
         card.add(self.recipient_count)
 
         self.table = DataTable(
-            ["Business Name", "Email", "Contact", "Website", "Industry", "Preview"],
-            checkable=True, stretch_column=3)
+            ["Business Name", "Email", "Lead Score", "Site", "Status", "Contact",
+             "Website", "Industry", "Preview"],
+            checkable=True, stretch_column=6)
         self.table.selection_toggled.connect(self._sync_selection)
         card.add(self.table, 1)
 
@@ -274,6 +295,12 @@ class EmailCampaigns(QWidget):
         self.previews_button = button("🖼  Make Previews")
         self.previews_button.setToolTip(
             "Draw a website preview for each selected business that has none yet.")
+        self.schedule_button = button("🗓  Schedule")
+        self.schedule_button.setToolTip(
+            "Queue the selected businesses. They go out automatically during "
+            "your sending hours, within the daily cap, while the app is open "
+            "with Autopilot on (Lead Pipeline page).")
+        self.schedule_button.clicked.connect(self.schedule)
         self.send_button = button("✉  Send Emails", "Primary")
         self.stop_button = button("■  Stop", "Danger")
         self.stop_button.setEnabled(False)
@@ -288,10 +315,14 @@ class EmailCampaigns(QWidget):
         controls.addWidget(self.total_label)
         controls.addStretch(1)
         for widget in (self.select_all_button, self.select_none_button,
-                       self.import_button, self.previews_button, self.send_button,
-                       self.stop_button):
+                       self.import_button, self.previews_button):
             controls.addWidget(widget)
         card.add_layout(controls)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        for widget in (self.schedule_button, self.send_button, self.stop_button):
+            actions.addWidget(widget)
+        card.add_layout(actions)
 
         self.progress = progress_bar(blue=True)
         self.progress.setVisible(False)
@@ -312,31 +343,40 @@ class EmailCampaigns(QWidget):
             stat = Stat(label, "0" if key in tracked else "—")
             if key not in tracked:
                 stat.setToolTip(
-                    "Opens, clicks and replies need a tracking provider "
-                    "(SendGrid, Mailgun, …). Direct SMTP cannot report them.")
+                    "Every campaign so far, from the lead database. Opens and "
+                    "clicks need the unsubscribe site (Settings); replies come "
+                    "from Check Replies on the Lead Pipeline page.")
             grid.addWidget(stat, position // 3, position % 3)
             self.stat_widgets[key] = stat
         card.add_layout(grid)
+        card.add(self.plan_label)
         card.body().addStretch(1)
         return card
 
     # -- data --------------------------------------------------------------
     def refresh(self) -> None:
+        import lead_db
+
         pool = [lead for lead in self.state.leads if lead.business.has_email]
+        pool.sort(key=lambda lead: -lead.rank())
         self._recipients = pool
         rows = []
         for lead in pool:
             b = lead.business
-            rows.append([b.name, b.primary_email, ", ".join(b.contact_names),
-                         b.website, lead.industry, "✓" if b.hero_image else ""])
+            rows.append([b.name, b.primary_email, lead.rank(), lead.site_label,
+                         lead_db.STATUS_LABELS.get(lead.status, lead.status),
+                         ", ".join(b.contact_names), b.website, lead.industry,
+                         "✓" if b.hero_image else ""])
         self.table.set_rows(rows, checked=[lead.selected for lead in pool])
         for index, lead in enumerate(pool):
-            if lead.business.emailed:
+            if lead.business.emailed or lead.status not in ("new", "queued"):
                 self.table.tint_row(index, theme.GREEN_SOFT)
+        self._update_plan()
         chosen = [lead for lead in pool if lead.selected]
         self.recipient_count.setText(f"{len(chosen)} selected")
         self.total_label.setText(f"Total Leads: {len(pool)}")
         self.send_button.setEnabled(bool(chosen) and not self.runner.running)
+        self.schedule_button.setEnabled(bool(chosen) and not self.runner.running)
         self.previews_button.setEnabled(bool(chosen) and not self.runner.running)
         self.preview_button.setEnabled(bool(chosen))
         self.test_button.setEnabled(bool(chosen) and not self.runner.running)
@@ -368,6 +408,7 @@ class EmailCampaigns(QWidget):
             dry_run=self.send_method.currentIndex() == 1,
             email_image=self.email_image.text().strip(),
             auto_previews=self.auto_previews.isChecked(),
+            include_audit_link=self.include_audit.isChecked(),
             test_email=self.test_email.text().strip(),
         )
 
@@ -410,15 +451,13 @@ class EmailCampaigns(QWidget):
         self._save_settings()
         self.state.log("email", f"Uploaded {Path(path).name} → {url}")
 
-    def _build_message(self, lead: Lead, pipeline, *, unsubscribe_for: str = ""):
-        message = pipeline.build_message(
-            lead.business, industry_key=self.template.currentData() or None,
-            hero_image=lead.business.hero_image or self.email_image.text().strip(),
-            unsubscribe_for=unsubscribe_for)
-        subject = self.subject.text().strip()
-        if subject:
-            message.subject = subject.replace("{business}", lead.business.name)
-        return message
+    def _build_message(self, lead: Lead, pipeline, *, unsubscribe_for: str = "",
+                       outreach=None, token: str = ""):
+        return compose(lead, pipeline, template=self.template.currentData() or None,
+                       image=self.email_image.text().strip(),
+                       subject=self.subject.text().strip(),
+                       include_audit=self.include_audit.isChecked(),
+                       unsubscribe_for=unsubscribe_for, outreach=outreach, token=token)
 
     def preview(self) -> None:
         chosen = self.chosen()
@@ -645,15 +684,26 @@ class EmailCampaigns(QWidget):
                 return
         self._save_settings()
 
-        limit = int(self.daily_limit.value())
-        if len(chosen) > limit:
-            answer = QMessageBox.question(
-                self, "Over the daily limit",
-                f"{len(chosen)} recipients selected but the daily limit is {limit}.\n"
-                f"Send the first {limit} now?")
-            if answer != QMessageBox.Yes:
-                return
-            chosen = chosen[:limit]
+        if not dry_run:
+            allowance = self._allowance_today()
+            if len(chosen) > allowance:
+                extra = chosen[allowance:]
+                if allowance <= 0:
+                    text = (f"Today's sending limit is used up ({self._plan_text()}).\n\n"
+                            f"Queue all {len(chosen)} to go out automatically in the "
+                            "next sending window?")
+                else:
+                    text = (f"{len(chosen)} selected, but today's limit allows "
+                            f"{allowance} more ({self._plan_text()}).\n\n"
+                            f"Send {allowance} now and queue the other {len(extra)} "
+                            "for the next sending days?")
+                answer = QMessageBox.question(self, "Over today's limit", text)
+                if answer != QMessageBox.Yes:
+                    return
+                self._queue(extra)
+                chosen = chosen[:allowance]
+                if not chosen:
+                    return
 
         password = ""
         demo = bool(self.state.settings.get("demo_mode"))
@@ -697,10 +747,18 @@ class EmailCampaigns(QWidget):
 
         build = self._build_message
         total = len(chosen)
+        outreach = self.state.outreach()
+        outreach.attach(pipeline)
+        audits = ([lead for lead in chosen if lead.site_result is not None]
+                  if self.include_audit.isChecked() and not dry_run else [])
 
         def job(progress, on_event):
             if need_previews:
                 pipeline.make_previews(need_previews, progress=progress)
+            if audits and outreach.tracker is not None and outreach.tracker.can_read():
+                progress(f"Publishing {len(audits)} website report(s)…")
+                for lead in audits:
+                    outreach.publish_audit(lead.business, lead.site_result)
             messages = []
             for index, lead in enumerate(chosen, 1):
                 progress(f"[{index}/{total}] composing for {lead.business.name}…")
@@ -708,15 +766,97 @@ class EmailCampaigns(QWidget):
                           "status": "composing", "detail": "building the email",
                           "business": lead.business.name,
                           "to": lead.business.primary_email})
-                messages.append(build(lead, pipeline))
+                messages.append(build(lead, pipeline, outreach=outreach))
             return pipeline.send(messages, password=password, delay=delay,
                                  dry_run=dry_run, progress=progress,
                                  on_event=on_event)
 
         self.runner.start(job)
 
+    # -- schedule ------------------------------------------------------------
+    def _plan(self):
+        from send_schedule import SendPlan
+
+        return SendPlan.from_settings(self.state.settings)
+
+    def _plan_text(self) -> str:
+        from datetime import datetime as _dt
+
+        try:
+            first = self.state.db.first_send_date()
+        except Exception:  # noqa: BLE001
+            first = None
+        return self._plan().describe(_dt.now(), first)
+
+    def _allowance_today(self) -> int:
+        from datetime import datetime as _dt
+
+        db = self.state.db
+        now = _dt.now()
+        return self._plan().allowance(now, sent_today=db.sent_on(now),
+                                      first_send=db.first_send_date(),
+                                      ignore_window=True)
+
+    def _update_plan(self) -> None:
+        from datetime import datetime as _dt
+
+        try:
+            sent = self.state.db.sent_on(_dt.now())
+            left = self._allowance_today()
+            queued = len(self.state.db.leads(statuses=["queued"]))
+        except Exception:  # noqa: BLE001 - the label is informational
+            return
+        self.plan_label.setText(
+            f"Today: {sent} sent, {left} left. {self._plan_text()}."
+            + (f" {queued} queued." if queued else ""))
+        try:
+            counts = self.state.db.counts()
+        except Exception:  # noqa: BLE001
+            return
+        if counts.get("messages"):
+            self.stat_widgets["opened"].set_value(counts["opened"])
+            self.stat_widgets["clicked"].set_value(counts["clicked"])
+            self.stat_widgets["replied"].set_value(counts["replied"] + counts["won"])
+
+    def _queue(self, leads: List[Lead]) -> int:
+        db = self.state.db
+        queued = 0
+        template = self.template.currentData() or ""
+        for lead in leads:
+            key = db.upsert_business(lead.business, industry=lead.industry,
+                                     site_score=lead.site_score, lead_score=lead.rank())
+            row = db.get(key)
+            if row and row["status"] == "new":
+                db.set_status(key, "queued")
+                db.set_template(key, template)
+                queued += 1
+        self.state.sync_statuses(leads)
+        self.state.crm_changed.emit()
+        self.state.log("email", f"Queued {queued} email(s) for the next sending window.")
+        return queued
+
+    def schedule(self) -> None:
+        chosen = self.chosen()
+        if not chosen:
+            return
+        self._save_settings()
+        queued = self._queue(chosen)
+        self.refresh()
+        skipped = len(chosen) - queued
+        autopilot = bool(self.state.settings.get("autopilot"))
+        QMessageBox.information(
+            self, "Scheduled",
+            f"Queued {queued} email(s)."
+            + (f" {skipped} were skipped because they were already contacted." if skipped else "")
+            + f"\n\n{self._plan_text()}.\n\n"
+            + ("Autopilot is on: they go out automatically while the app is open."
+               if autopilot else
+               "Turn on Autopilot on the Lead Pipeline page so they go out "
+               "automatically while the app is open."))
+
     def _set_running(self, running: bool) -> None:
         self.send_button.setEnabled(not running and bool(self.chosen()))
+        self.schedule_button.setEnabled(not running and bool(self.chosen()))
         self.test_button.setEnabled(not running and bool(self.chosen()))
         self.previews_button.setEnabled(not running and bool(self.chosen()))
         self.stop_button.setEnabled(running)
@@ -753,6 +893,8 @@ class EmailCampaigns(QWidget):
         self.state.campaign_stats["sent"] += sent
         self.state.campaign_stats["delivered"] += sent
         self.state.campaign_stats["bounced"] += failed
+        self.state.sync_statuses()
+        self.state.crm_changed.emit()
         self.refresh()
         self.state.leads_changed.emit()
         error = str(stats.get("error") or "")
@@ -1133,3 +1275,33 @@ class OutreachPage(Page):
 
     def on_close(self) -> None:
         self.campaigns.on_close()
+
+
+def compose(lead: Lead, pipeline, *, template=None, image: str = "", subject: str = "",
+            include_audit: bool = True, unsubscribe_for: str = "", outreach=None,
+            token: str = ""):
+    """Build one business's email the same way for preview, test, send and queue.
+
+    With ``outreach`` the message also gets its tracking token, Message-ID and
+    tracked links; with a website score it quotes the score and (when the
+    report was hosted) links to it.
+    """
+    from tracking import new_token
+
+    token = token or (new_token() if outreach is not None else "")
+    result = lead.site_result
+    audit_url = ""
+    if include_audit and outreach is not None and lead.site_score is not None:
+        audit_url = outreach.audit_link(lead.business, token)
+    message = pipeline.build_message(
+        lead.business, industry_key=template or None,
+        hero_image=lead.business.hero_image or image,
+        unsubscribe_for=unsubscribe_for,
+        site_score=lead.site_score if include_audit else None,
+        audit_url=audit_url,
+        site_problems=result.summary(3) if include_audit and result is not None else "")
+    if subject:
+        message.subject = subject.replace("{business}", lead.business.name)
+    if outreach is not None:
+        outreach.prepare(message, token=token)
+    return message

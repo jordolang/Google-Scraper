@@ -22,6 +22,7 @@ from .pages.help_page import HelpPage
 from .pages.listings import ListingsPage
 from .pages.logs import LogsPage
 from .pages.outreach import OutreachPage
+from .pages.pipeline_page import PipelinePage
 from .pages.settings_page import SettingsPage
 from .pages.tools import ToolsPage
 from .pages.website_scraper import WebsiteScraperPage
@@ -81,6 +82,7 @@ class MainWindow(QMainWindow):
             "listings": ListingsPage(state),
             "scraper": WebsiteScraperPage(state),
             "outreach": OutreachPage(state),
+            "pipeline": PipelinePage(state),
             "settings": SettingsPage(state),
             "tools": ToolsPage(state),
             "logs": LogsPage(state),
@@ -203,6 +205,18 @@ RUNTIME_IMPORTS = (
     "csv",
     "zipfile",
     "webbrowser",
+    "imaplib",
+    "sqlite3",
+    "time",
+    "zlib",
+    "lead_db",
+    "lead_score",
+    "site_score",
+    "tracking",
+    "followups",
+    "reply_checker",
+    "send_schedule",
+    "outreach",
 )
 
 

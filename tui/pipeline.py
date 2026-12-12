@@ -148,6 +148,12 @@ class Pipeline:
         self.search_location = ""
         self.last_listings_csv: Optional[Path] = None
         self.last_contacts_csv: Optional[Path] = None
+        # Called with the list of delivered EmailMessages after every send —
+        # the desktop app records them in its lead database here.
+        self.on_delivered: Optional[Callable[[List[EmailMessage]], None]] = None
+        # Called with a message before it is sent; returning a reason string
+        # skips it (already emailed, unsubscribed, bounced…).
+        self.should_skip: Optional[Callable[[EmailMessage], str]] = None
 
     # -- exports -------------------------------------------------------------
     def _remember_search(
@@ -231,6 +237,11 @@ class Pipeline:
         delivered = [m for m in messages if m.to_email]
         if not delivered:
             return None
+        if self.on_delivered is not None:
+            try:
+                self.on_delivered(list(delivered))
+            except Exception as exc:  # noqa: BLE001 - never lose the CSV log
+                progress(f"⚠ Could not update the lead database: {exc}")
 
         updates: dict[str, dict[str, object]] = {}
         for message in delivered:
@@ -504,6 +515,9 @@ class Pipeline:
         pricing: Optional[dict] = None,
         hero_image: str = "",
         unsubscribe_for: str = "",
+        site_score: Optional[int] = None,
+        audit_url: str = "",
+        site_problems: str = "",
     ) -> EmailMessage:
         raise NotImplementedError
 
@@ -833,6 +847,9 @@ class LivePipeline(Pipeline):
         pricing: Optional[dict] = None,
         hero_image: str = "",
         unsubscribe_for: str = "",
+        site_score: Optional[int] = None,
+        audit_url: str = "",
+        site_problems: str = "",
     ) -> EmailMessage:
         from generate_emails import EmailGenerator
 
@@ -854,6 +871,8 @@ class LivePipeline(Pipeline):
             industry_key=industry_key or (business.industry_key or None),
             pricing=pricing,
             hero_image=hero_image or business.hero_image,
+            site_score=site_score, audit_url=audit_url,
+            site_problems=site_problems,
         )
         subject = generator.last_subject or self._sender().generate_subject_line(
             business.name, business.category
@@ -910,6 +929,12 @@ class LivePipeline(Pipeline):
                     stats["skipped"] += 1
                     emit(idx, "skipped", "unsubscribed", msg)
                     continue
+                reason = self.should_skip(msg) if self.should_skip else ""
+                if reason:
+                    progress(f"[{idx}/{len(messages)}] {msg.business.name}: {reason}, skipping")
+                    stats["skipped"] += 1
+                    emit(idx, "skipped", reason, msg)
+                    continue
                 if dry_run:
                     progress(f"[{idx}/{len(messages)}] DRY RUN → {msg.to_email}  ({msg.subject})")
                     stats["composed"] += 1
@@ -917,9 +942,14 @@ class LivePipeline(Pipeline):
                     continue
                 progress(f"[{idx}/{len(messages)}] sending → {msg.to_email}…")
                 emit(idx, "sending", msg.subject, msg)
+                extra = {}
+                if msg.message_id:
+                    extra["message_id"] = msg.message_id
+                if msg.in_reply_to:
+                    extra["in_reply_to"] = msg.in_reply_to
                 ok = sender.send_email(
                     msg.to_email, msg.subject, msg.html, msg.business.name,
-                    unsubscribe_url=msg.unsubscribe_url or None,
+                    unsubscribe_url=msg.unsubscribe_url or None, **extra,
                 )
                 stats["sent" if ok else "failed"] += 1
                 if ok:
@@ -1249,6 +1279,9 @@ class DemoPipeline(Pipeline):
         pricing: Optional[dict] = None,
         hero_image: str = "",
         unsubscribe_for: str = "",
+        site_score: Optional[int] = None,
+        audit_url: str = "",
+        site_problems: str = "",
     ) -> EmailMessage:
         subject = f"Transform {business.name}'s Online Presence"
         # Render the real industry template so the demo previews exactly what
@@ -1269,6 +1302,8 @@ class DemoPipeline(Pipeline):
                 industry_key=industry_key or (business.industry_key or None),
                 pricing=pricing,
                 hero_image=hero_image or business.hero_image,
+                site_score=site_score, audit_url=audit_url,
+                site_problems=site_problems,
             )
             subject = generator.last_subject or subject
         except OSError:
@@ -1314,6 +1349,12 @@ class DemoPipeline(Pipeline):
                 progress(f"[{idx}/{len(messages)}] {msg.business.name}: no address, skipped")
                 stats["skipped"] += 1
                 emit(idx, "skipped", "no valid address", msg)
+                continue
+            reason = self.should_skip(msg) if self.should_skip else ""
+            if reason:
+                progress(f"[{idx}/{len(messages)}] {msg.business.name}: {reason}, skipped")
+                stats["skipped"] += 1
+                emit(idx, "skipped", reason, msg)
                 continue
             progress(f"[{idx}/{len(messages)}] {'would send' if dry_run else 'sent'} → {msg.to_email}")
             if dry_run:

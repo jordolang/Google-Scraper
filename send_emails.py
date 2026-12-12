@@ -58,7 +58,7 @@ def html_to_text(html):
 
 
 def build_message(*, from_name, from_email, to_email, subject, html,
-                  reply_to="", unsubscribe_url=""):
+                  reply_to="", unsubscribe_url="", message_id="", in_reply_to=""):
     """The MIME message an outreach email is sent as.
 
     Plain text and HTML alternatives, a Message-ID on the sender's own domain,
@@ -72,7 +72,11 @@ def build_message(*, from_name, from_email, to_email, subject, html,
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     domain = from_email.rsplit("@", 1)[-1] if "@" in from_email else None
-    msg["Message-ID"] = make_msgid(domain=domain)
+    msg["Message-ID"] = message_id or make_msgid(domain=domain)
+    if in_reply_to:
+        # A follow-up: thread it under the first email in the owner's inbox.
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
     if reply_to:
         msg["Reply-To"] = reply_to
     msg["List-Unsubscribe"] = unsubscribe_header(from_email, unsubscribe_url)
@@ -317,7 +321,7 @@ class EmailSender:
             return None
     
     def send_email(self, to_email, subject, html_content, business_name,
-                   unsubscribe_url=None):
+                   unsubscribe_url=None, message_id="", in_reply_to=""):
         """
         Send an individual email
         
@@ -338,6 +342,7 @@ class EmailSender:
                 to_email=to_email, subject=subject, html=html_content,
                 reply_to=self.reply_to,
                 unsubscribe_url=self._unsubscribe_for(unsubscribe_url),
+                message_id=message_id, in_reply_to=in_reply_to,
             )
             self.smtp_connection.send_message(msg)
             
@@ -508,7 +513,7 @@ class ResendSender(EmailSender):
             self._session = None
 
     def send_email(self, to_email, subject, html_content, business_name,
-                   unsubscribe_url=None):
+                   unsubscribe_url=None, message_id="", in_reply_to=""):
         unsubscribe_url = self._unsubscribe_for(unsubscribe_url)
         payload = {
             "from": f"{self.from_name} <{self.from_email}>",
@@ -521,6 +526,9 @@ class ResendSender(EmailSender):
         }
         if unsubscribe_url.startswith("https://"):
             payload["headers"]["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+        if in_reply_to:
+            payload["headers"]["In-Reply-To"] = in_reply_to
+            payload["headers"]["References"] = in_reply_to
         if self.reply_to:
             payload["reply_to"] = self.reply_to
         try:

@@ -24,7 +24,16 @@ HELP = """
    as CSV or as an Excel workbook.
 5. **Contacts & Outreach** — compose from the industry email templates and
    send over SMTP, or work the **Call Scripts** tab with the pitch script and
-   the objection handler in front of you.
+   the objection handler in front of you. **Schedule** queues emails for your
+   sending hours instead of sending now.
+6. **Lead Pipeline** — every business you have ever found, where each one
+   stands (new, emailed, replied, won…), opens, clicks and report views, and
+   when its next follow-up is due. Tick **Autopilot** and, while the app is
+   open, it checks for replies and sends follow-ups and queued emails within
+   your daily cap. Nobody is ever emailed twice.
+
+Several places at once: type `43215; 43004` (or press **Batch…**) in the
+Location box. **Score Websites** rates each site 0–100 and ranks the leads.
 
 ## Demo mode
 
@@ -63,9 +72,11 @@ no credentials are needed. It is the fastest way to learn the app.
 
 ## What this app cannot do
 
-* Email opens, clicks and replies are not tracked — direct SMTP has no way to
-  report them. Those counters stay blank unless you move sending to a provider
-  that offers tracking.
+* Opens and clicks are only tracked once the unsubscribe site (Settings →
+  Deliverability) is set up and redeployed; replies need inbox access
+  (Settings → Follow-ups, Replies & Sending Schedule). See
+  `docs/outreach_pipeline.md`.
+* Autopilot only runs while the app is open.
 * Google Maps has no radius filter; the Radius control records your intent and
   sizes how far the results feed is scrolled.
 """
