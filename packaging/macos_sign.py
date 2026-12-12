@@ -112,7 +112,10 @@ def codesign(path: Path, ident: str, entitlements: Path | None = None) -> None:
                "--sign", ident]
     if entitlements is not None:
         command += ["--entitlements", str(entitlements)]
-    subprocess.run(command + [str(path)], check=True)
+    # A fixed tool name and an argument list (no shell); the identity comes
+    # from the build's own keychain and the path from this script's walk.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+    subprocess.run(command + [str(path)], check=True)  # noqa: S603
 
 
 def sign_tree(root: Path, ident: str, entitlements: Path) -> int:
