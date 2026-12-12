@@ -121,8 +121,12 @@ to install. Settings, exports and edited templates live in
 `~/Library/Application Support/LocalLeadScraperPro`; anything an earlier build
 left in `~/.local/share` or `~/.config` moves there on first launch.
 
-The first launch needs one extra step, because the app isn't signed with an
-Apple Developer certificate. On macOS 15 and later:
+Release builds are signed with a Developer ID Application certificate,
+notarised by Apple and stapled once the signing secrets are in the repository
+(see [MAC_SIGNING.md](MAC_SIGNING.md)). They open like any other download.
+
+A build made without those secrets is ad-hoc signed, and the first launch
+needs one extra step. On macOS 15 and later:
 
 1. Open the app from Applications. macOS says it can't check it; click **Done**.
 2. Open **System Settings → Privacy & Security**, scroll down, and click
@@ -132,11 +136,6 @@ On macOS 14 and earlier, **right-click the app → Open → Open** does the same
 macOS remembers the choice either way. From the terminal the equivalent is:
 
     xattr -dr com.apple.quarantine "/Applications/Local Lead Scraper Pro.app"
-
-Signing and notarising would remove that step; it needs a paid Apple Developer
-account and the certificate stored as repository secrets, which is a decision
-for whoever owns the account rather than something the build can do on its
-own.
 
 ## Why the bundle collects selenium whole
 

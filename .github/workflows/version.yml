@@ -78,6 +78,9 @@ jobs:
     uses: ./.github/workflows/macos-build.yml
     permissions:
       contents: write
+    # The Developer ID certificate and notarisation credentials: a called
+    # workflow sees none of the repository's secrets unless they are passed.
+    secrets: inherit
     with:
       tag: ${{ needs.bump.outputs.tag }}
 

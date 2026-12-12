@@ -49,13 +49,26 @@ def carries_browser(path: Path) -> bool:
 
 
 def resign(bundle: Path) -> None:
-    """Ad-hoc sign the bundle so the payload is sealed in with everything else.
+    """Sign the bundle so the payload is sealed in with everything else.
 
     Apple Silicon will not run a binary whose signature does not match what is
     on disk, and adding a resource changes the bundle. Signing last is what
-    keeps the two in step; `-` is an ad-hoc identity, which is all an unsigned
-    app needs to launch once the user has cleared Gatekeeper.
+    keeps the two in step.
+
+    With ``MACOS_SIGNING_IDENTITY`` set (a Developer ID certificate in the
+    keychain) the bundle is signed with it and the hardened runtime, ready for
+    notarisation. Without it, ``-`` is an ad-hoc identity, which is all an
+    unsigned app needs to launch once the user has cleared Gatekeeper.
     """
+    import macos_sign
+
+    if macos_sign.identity():
+        macos_sign.codesign(bundle, macos_sign.identity(),
+                            macos_sign.APP_ENTITLEMENTS)
+        macos_sign.verify(bundle)
+        print(f"signed {bundle.name} with {macos_sign.identity()}, "
+              f"with the payload sealed in")
+        return
     subprocess.run(
         ["codesign", "--force", "--deep", "--sign", "-", str(bundle)],
         check=True,
