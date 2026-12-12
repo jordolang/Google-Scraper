@@ -1247,6 +1247,7 @@ page_load_timeout = 30  # Seconds to wait for page load
 
 - **[CHANGELOG.md](CHANGELOG.md)** - Every release, written automatically on each push
 - **[QUICK_START.md](docs/QUICK_START.md)** - Get started in 5 minutes
+- **[outreach_pipeline.md](docs/outreach_pipeline.md)** - Lead Pipeline: follow-ups, reply checks, open/click tracking, website scores, batch searches and scheduled sending
 - **[SALES_CALL_README.md](docs/SALES_CALL_README.md)** - Sales Call Cockpit guide
 - **[EMAIL_GENERATOR_README.md](docs/EMAIL_GENERATOR_README.md)** - Detailed email generator guide
 - **[EMAIL_SENDER_README.md](docs/EMAIL_SENDER_README.md)** - Automated email sending guide

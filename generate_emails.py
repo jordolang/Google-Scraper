@@ -259,8 +259,34 @@ class EmailGenerator:
         except:
             return False
     
-    def generate_website_note(self, website):
-        """A short, neutral note about the business's current website."""
+    def generate_website_note(self, website, site_score=None, audit_url="",
+                              problems=""):
+        """A short note about the business's current website.
+
+        With a website score (see site_score.py) the note quotes it and, when
+        an audit report was hosted, links to it — a concrete reason to talk.
+        """
+        esc = lambda value: html_lib.escape(str(value or ''), quote=True)  # noqa: E731
+        if site_score is not None and self.has_website(website):
+            title = (f"I ran a quick check on {esc(website_domain(website))}: "
+                     f"it scored {int(site_score)}/100.")
+            body = (f"The biggest things holding it back: {esc(problems)}. "
+                    if problems else "")
+            body += ("Each of those costs you calls from people who found you on "
+                     "Google and moved on.")
+            link = ""
+            if audit_url:
+                link = (f'<div style="padding-top:10px;"><a href="{esc(audit_url)}" '
+                        'style="color:#2563eb;font-weight:700;text-decoration:none;">'
+                        'See the free report &rarr;</a></div>')
+            return f"""
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;">
+              <tr><td style="padding:16px 18px;">
+                <div style="font-size:15px;font-weight:700;color:#111827;padding-bottom:4px;">{title}</div>
+                <div style="font-size:14px;line-height:1.65;color:#4b5563;">{body}</div>{link}
+              </td></tr>
+            </table>
+            """
         if self.has_website(website):
             title = "You already have a site, and I can make it work harder."
             body = ("A sharper design, faster load times and clearer calls to "
@@ -279,7 +305,7 @@ class EmailGenerator:
             """
 
     def generate_email(self, business_data, *, industry_key=None, pricing=None,
-                       hero_image=""):
+                       hero_image="", site_score=None, audit_url="", site_problems=""):
         """
         Generate a personalized email for a business
 
@@ -291,6 +317,11 @@ class EmailGenerator:
             pricing: Optional ``{field: price}`` dict (e.g. a per-business
                 override). Falls back to the industry's stored pricing.
             hero_image: Optional hero-image URL for ``{{HERO_IMAGE}}``.
+            site_score: Optional 0–100 website score; the website note quotes
+                it, and ``{{SITE_SCORE}}`` / ``<!--IF:SITE_SCORE-->`` use it.
+            audit_url: Optional link to the hosted website report
+                (``{{AUDIT_URL}}``, ``<!--IF:AUDIT_URL-->``).
+            site_problems: The score's biggest problems, in a few words.
 
         Returns:
             Tuple of (email_html, filename, recipient_email)
@@ -319,7 +350,9 @@ class EmailGenerator:
         phone = self.format_phone(original_phone if original_phone else scraped_phone.split(',')[0] if scraped_phone else None)
         
         # Generate conditional content
-        website_note = self.generate_website_note(website)
+        website_note = self.generate_website_note(
+            website, site_score=site_score, audit_url=audit_url,
+            problems=site_problems)
         
         # Everything below lands inside HTML; a business called "Smith & Sons"
         # must not break the markup (or inject any).
@@ -383,6 +416,8 @@ class EmailGenerator:
             'STRONG_RATING': bool(rating_value and rating_value >= 4.5),
             'REVIEWS': reviews_value,
             'PHONE': phone,
+            'SITE_SCORE': site_score is not None,
+            'AUDIT_URL': audit_url,
         })
 
         replacements = {
@@ -408,6 +443,8 @@ class EmailGenerator:
             '{{SENDER_NAME}}': esc(self.sender_name),
             '{{SENDER_ADDRESS}}': esc(self.sender_address),
             '{{UNSUBSCRIBE_URL}}': esc(unsubscribe_link(self.from_email, self.unsubscribe_url)),
+            '{{SITE_SCORE}}': esc(site_score) if site_score is not None else '',
+            '{{AUDIT_URL}}': esc(audit_url),
         }
 
         # Pricing tokens: an explicit override wins, else the industry's stored

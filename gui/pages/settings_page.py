@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import runtime, services, settings_store
@@ -38,6 +38,7 @@ class SettingsPage(Page):
         layout.addWidget(self._build_deliverability())
         layout.addWidget(self._build_images())
         layout.addWidget(self._build_previews())
+        layout.addWidget(self._build_followups())
         layout.addWidget(self._build_scraping())
         layout.addWidget(self._build_storage())
         layout.addStretch(1)
@@ -218,6 +219,103 @@ class SettingsPage(Page):
             "image uses Higgsfield credits; previews are kept on your image host."))
         return card
 
+    def _build_followups(self) -> Card:
+        card = Card("Follow-ups, Replies & Sending Schedule")
+        # Follow-ups
+        self.followups_enabled = checkbox(
+            "Send follow-ups automatically to anyone who hasn't replied", True)
+        self.followup_day_1 = QSpinBox()
+        self.followup_day_2 = QSpinBox()
+        for box in (self.followup_day_1, self.followup_day_2):
+            box.setRange(0, 60)
+            box.setSuffix(" days after the first email")
+        self.followup_day_2.setSpecialValueText("Off")
+        self.followup_text_1 = QPlainTextEdit()
+        self.followup_text_2 = QPlainTextEdit()
+        for box in (self.followup_text_1, self.followup_text_2):
+            box.setFixedHeight(96)
+            box.setPlaceholderText("Leave blank to use the built-in wording.")
+        card.add(self.followups_enabled)
+        line = QHBoxLayout()
+        line.addWidget(Field("First Follow-up", self.followup_day_1))
+        line.addWidget(Field("Second Follow-up", self.followup_day_2))
+        line.addStretch(1)
+        card.add_layout(line)
+        texts = QHBoxLayout()
+        texts.addWidget(Field("First Follow-up Text", self.followup_text_1), 1)
+        texts.addWidget(Field("Second Follow-up Text", self.followup_text_2), 1)
+        card.add_layout(texts)
+        card.add(hint(
+            "Follow-ups reply in the same thread as your first email. Fields: "
+            "{first_name}, {business}, {sender_name}, {site_score}. They stop as "
+            "soon as someone replies, bounces or unsubscribes."))
+
+        # Replies (IMAP)
+        self.imap_server = QLineEdit()
+        self.imap_server.setPlaceholderText("Blank = worked out from your SMTP server")
+        self.imap_username = QLineEdit()
+        self.imap_username.setPlaceholderText("Blank = same as the SMTP username")
+        self.imap_test_button = button("Test Inbox")
+        self.imap_test_button.clicked.connect(self.test_inbox)
+        line = QHBoxLayout()
+        line.addWidget(Field("Inbox (IMAP) Server", self.imap_server), 1)
+        line.addWidget(Field("Inbox Username", self.imap_username), 1)
+        column = QVBoxLayout()
+        column.addSpacing(15)
+        column.addWidget(self.imap_test_button)
+        line.addLayout(column)
+        card.add_layout(line)
+        card.add(hint(
+            "Replies are read with the same app password you send with, read-only: "
+            "nothing in your inbox is marked or moved."))
+
+        # Tracking and scoring
+        self.track_engagement = checkbox(
+            "Track opens, clicks and report views (needs the unsubscribe site above)", True)
+        self.skip_contacted = checkbox(
+            "Never email a business that was already emailed, replied or opted out", True)
+        self.score_with_pagespeed = checkbox(
+            "Use Google PageSpeed when scoring websites (slower, more accurate)", True)
+        for box in (self.track_engagement, self.skip_contacted, self.score_with_pagespeed):
+            card.add(box)
+
+        # Sending schedule
+        self.warmup_enabled = checkbox(
+            "Warm up a new sending address (start low, raise the cap each week)", True)
+        self.warmup_start = QSpinBox()
+        self.warmup_start.setRange(1, 500)
+        self.warmup_start.setSuffix(" emails on day one")
+        self.warmup_step = QSpinBox()
+        self.warmup_step.setRange(0, 200)
+        self.warmup_step.setSuffix(" more each week")
+        self.window_start = QSpinBox()
+        self.window_end = QSpinBox()
+        for box in (self.window_start, self.window_end):
+            box.setRange(0, 24)
+            box.setSuffix(":00")
+        card.add(self.warmup_enabled)
+        line = QHBoxLayout()
+        line.addWidget(Field("Warm-up Start", self.warmup_start))
+        line.addWidget(Field("Warm-up Increase", self.warmup_step))
+        line.addWidget(Field("Send From", self.window_start))
+        line.addWidget(Field("Send Until", self.window_end))
+        line.addStretch(1)
+        card.add_layout(line)
+        self.send_day_boxes = []
+        days = QHBoxLayout()
+        days.addWidget(QLabel("Send on:"))
+        for index, name in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+            box = checkbox(name, index < 5)
+            self.send_day_boxes.append(box)
+            days.addWidget(box)
+        days.addStretch(1)
+        card.add_layout(days)
+        card.add(hint(
+            "The daily limit under Deliverability is the ceiling; warm-up keeps a "
+            "new address below it until it has a sending history. Autopilot only "
+            "sends inside these hours, in your computer's time zone."))
+        return card
+
     def _build_scraping(self) -> Card:
         card = Card("Scraping")
         self.headless = checkbox("Run Chrome headless (no visible browser window)", True)
@@ -293,6 +391,52 @@ class SettingsPage(Page):
         model = self.preview_model.findData(s.get("preview_model", ""))
         if model >= 0:
             self.preview_model.setCurrentIndex(model)
+        self._load_followups(s)
+
+    def _load_followups(self, s) -> None:
+        self.followups_enabled.setChecked(bool(s.get("followups_enabled", True)))
+        days = [int(d) for d in (s.get("followup_days") or []) if str(d).strip().isdigit()]
+        self.followup_day_1.setValue(days[0] if days else 3)
+        self.followup_day_2.setValue(days[1] if len(days) > 1 else 0)
+        texts = list(s.get("followup_templates") or [])
+        self.followup_text_1.setPlainText(str(texts[0]) if texts else "")
+        self.followup_text_2.setPlainText(str(texts[1]) if len(texts) > 1 else "")
+        self.imap_server.setText(str(s.get("imap_server", "")))
+        self.imap_username.setText(str(s.get("imap_username", "")))
+        self.track_engagement.setChecked(bool(s.get("track_engagement", True)))
+        self.skip_contacted.setChecked(bool(s.get("skip_contacted", True)))
+        self.score_with_pagespeed.setChecked(bool(s.get("score_with_pagespeed", True)))
+        self.warmup_enabled.setChecked(bool(s.get("warmup_enabled", True)))
+        self.warmup_start.setValue(int(s.get("warmup_start", 15) or 15))
+        self.warmup_step.setValue(int(s.get("warmup_step", 10) or 0))
+        self.window_start.setValue(int(s.get("send_window_start", 9)))
+        self.window_end.setValue(int(s.get("send_window_end", 17)))
+        from send_schedule import SendPlan
+
+        weekdays = SendPlan.from_settings(s).weekdays
+        for index, box in enumerate(self.send_day_boxes):
+            box.setChecked(index in weekdays)
+
+    def followup_values(self) -> dict:
+        days = [d for d in (self.followup_day_1.value(), self.followup_day_2.value()) if d > 0]
+        texts = [self.followup_text_1.toPlainText().strip(),
+                 self.followup_text_2.toPlainText().strip()]
+        return {
+            "followups_enabled": self.followups_enabled.isChecked(),
+            "followup_days": days,
+            "followup_templates": texts if any(texts) else [],
+            "imap_server": self.imap_server.text().strip(),
+            "imap_username": self.imap_username.text().strip(),
+            "track_engagement": self.track_engagement.isChecked(),
+            "skip_contacted": self.skip_contacted.isChecked(),
+            "score_with_pagespeed": self.score_with_pagespeed.isChecked(),
+            "warmup_enabled": self.warmup_enabled.isChecked(),
+            "warmup_start": int(self.warmup_start.value()),
+            "warmup_step": int(self.warmup_step.value()),
+            "send_window_start": int(self.window_start.value()),
+            "send_window_end": int(self.window_end.value()),
+            "send_days": [i for i, box in enumerate(self.send_day_boxes) if box.isChecked()],
+        }
 
     def _generate_secret(self) -> None:
         """A new unsubscribe signing secret, filled in and on the clipboard."""
@@ -337,6 +481,7 @@ class SettingsPage(Page):
             unsubscribe_site=self.unsubscribe_site.text().strip().rstrip("/"),
             blob_folder=self.blob_folder.text().strip().strip("/") or "email-images",
             preview_model=self.preview_model.currentData() or "",
+            **self.followup_values(),
         )
         try:
             runtime.save_env_values({
@@ -464,7 +609,43 @@ class SettingsPage(Page):
 
         self.runner.start(job)
 
+    def test_inbox(self) -> None:
+        """Log in to the inbox over IMAP (read-only) and hang up."""
+        if self.runner.running:
+            return
+        password = self.password.text() or self.state.password
+        if not password:
+            QMessageBox.warning(self, "No password", "Enter the app-specific password first.")
+            return
+        from .pipeline_page import imap_settings
+        from reply_checker import ReplyChecker
+
+        settings = dict(self.state.settings)
+        settings.update(self.followup_values(),
+                        smtp_server=self.smtp_server.text().strip(),
+                        smtp_username=self.smtp_username.text().strip(),
+                        from_email=self.from_email.text().strip())
+        host, username = imap_settings(settings)
+        checker = ReplyChecker(host, username, password)
+        self.imap_test_button.setEnabled(False)
+        self.imap_test_button.setText("Connecting…")
+
+        def job(progress, on_event):
+            progress(f"Opening {username} on {host}…")
+            imap = checker._open()
+            try:
+                imap.logout()
+            except Exception:  # noqa: BLE001 - already proved the login
+                pass
+            return {"imap": f"{username} on {host}"}
+
+        self.runner.start(job)
+
     def _on_test_finished(self, ok) -> None:
+        if isinstance(ok, dict) and "imap" in ok:
+            QMessageBox.information(self, "Inbox connected",
+                                    f"Read access works for {ok['imap']}.")
+            return
         if isinstance(ok, list):
             self._show_domain(ok)
             return
@@ -484,6 +665,10 @@ class SettingsPage(Page):
                 "that owns the domain and the password an app-specific one.")
 
     def _on_test_failed(self, message: str) -> None:
+        if not self.imap_test_button.isEnabled():
+            self.state.log("settings", f"Inbox test failed: {message}")
+            QMessageBox.critical(self, "Could not open the inbox", message)
+            return
         if not self.domain_button.isEnabled():
             self.domain_result.setText(f"Could not check the domain: {message}")
             return
@@ -492,6 +677,8 @@ class SettingsPage(Page):
 
     def _on_test_ended(self) -> None:
         self.domain_button.setEnabled(True)
+        self.imap_test_button.setEnabled(True)
+        self.imap_test_button.setText("Test Inbox")
         self.test_button.setEnabled(True)
         self.test_button.setText("Test Connection")
         self.state.set_status("Ready")

@@ -18,6 +18,7 @@ NAV_ITEMS: Sequence[Tuple[str, str, str]] = (
     ("listings", "Business Listings", "▤"),
     ("scraper", "Website Scraper", "◎"),
     ("outreach", "Contacts & Outreach", "✉"),
+    ("pipeline", "Lead Pipeline", "◆"),
     ("settings", "Settings", "⚙"),
     ("tools", "Tools", "⚒"),
     ("logs", "Logs", "☰"),

@@ -73,6 +73,38 @@ DEFAULTS: Dict[str, Any] = {
     "email_delay": 30.0,
     "daily_limit": 50,
     "dry_run": True,
+    # -- lead pipeline ---------------------------------------------------
+    # Never send a first email to an address that already got one, from any
+    # search or session (the lead database remembers).
+    "skip_contacted": True,
+    # Follow-ups: days after the first email, and the wording of each.
+    "followups_enabled": True,
+    "followup_days": [3, 7],
+    "followup_templates": [],
+    # Replies are read over IMAP with the sending account's app password;
+    # blank server = guessed from the SMTP server.
+    "imap_server": "",
+    "imap_username": "",
+    # Opens, clicks and audit-report views through the vercel/ site.
+    "track_engagement": True,
+    # Website scores: ask Google PageSpeed (slower, more accurate).
+    "score_with_pagespeed": True,
+    # Link each email to a hosted copy of the website check.
+    "include_audit_link": True,
+    # Sending schedule: warm-up from warmup_start/day, +warmup_step each
+    # week, up to daily_limit; only between these hours on these weekdays
+    # (0 = Monday).
+    "warmup_enabled": True,
+    "warmup_start": 15,
+    "warmup_step": 10,
+    "send_window_start": 9,
+    "send_window_end": 17,
+    "send_days": [0, 1, 2, 3, 4],
+    # While the app is open: check replies, send due follow-ups and queued
+    # emails inside the sending window.
+    "autopilot": False,
+    # Several searches in one run: one location per line (or separated by ;).
+    "locations": "",
     # -- storage --------------------------------------------------------
     "data_root": "",
 }

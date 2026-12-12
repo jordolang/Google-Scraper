@@ -533,3 +533,182 @@ def test_password_is_never_written_to_disk(window):
     stored = settings_store.config_path().read_text(encoding="utf-8")
     assert "hunter2" not in stored
     assert window.state.password == "hunter2-app-specific"
+
+
+# --------------------------------------------------------------------------- #
+#  lead pipeline: batch searches, scoring, scheduling, follow-ups
+# --------------------------------------------------------------------------- #
+def _emailed_leads(window):
+    run_search(window, "Roofing Contractors")
+    window.pages["dashboard"]._set_all(True)
+    window.go_to("scraper")
+    window.pages["scraper"].start()
+    drain(window.pages["scraper"].runner)
+
+
+def test_batch_search_runs_every_term_in_every_place(window):
+    dashboard = window.pages["dashboard"]
+    dashboard.location.setText("43215; 43004")
+    dashboard.industry.setCurrentText("Roofing Contractors, Plumbers")
+    dashboard.start()
+    drain(dashboard.runner)
+
+    keys = set(dashboard._industry_progress)
+    assert keys == {"Roofing Contractors @ 43215", "Roofing Contractors @ 43004",
+                    "Plumbers @ 43215", "Plumbers @ 43004"}
+    assert dashboard.progress.value() == 100
+    assert window.state.settings["locations"] == "43215; 43004"
+
+
+def test_score_websites_fills_site_and_lead_scores(window):
+    run_search(window, "Roofing Contractors")
+    dashboard = window.pages["dashboard"]
+    dashboard._set_all(True)
+    dashboard.score_websites()
+    drain(dashboard.runner)
+
+    scored = [lead for lead in window.state.leads if lead.site_score is not None]
+    assert scored
+    stored = window.state.db.get(scored[0].key)
+    assert stored["site_score"] == scored[0].site_score
+    assert stored["lead_score"] is not None
+    headers = [dashboard.table.horizontalHeaderItem(c).text()
+               for c in range(dashboard.table.columnCount())]
+    assert "Site Score" in headers and "Lead Score" in headers
+
+
+def test_real_send_is_recorded_and_never_repeated(window):
+    _emailed_leads(window)
+    window.go_to("outreach")
+    campaigns = window.pages["outreach"].campaigns
+    campaigns.send_method.setCurrentIndex(0)
+    campaigns.auto_previews.setChecked(False)
+    campaigns.delay.setValue(0)
+    window.state.settings["warmup_enabled"] = False
+    campaigns.send()
+    drain(campaigns.runner)
+    sent = window.state.campaign_stats["sent"]
+    assert sent > 0
+    db = window.state.db
+    assert db.counts()["emailed"] == sent
+    assert db.sent_on(__import__("datetime").datetime.now()) == sent
+
+    # The same people again: everyone is skipped, nobody is emailed twice.
+    campaigns.send()
+    drain(campaigns.runner)
+    assert db.counts()["messages"] == sent
+    assert db.counts()["emailed"] == sent
+
+    window.go_to("pipeline")
+    page = window.pages["pipeline"]
+    page.refresh()
+    assert page.table.rowCount() >= sent
+    assert page.tiles["emailed"].value.text() == str(sent)
+
+
+def test_due_followups_go_out_in_the_same_thread(window):
+    from datetime import datetime, timedelta
+
+    from gui.pages.pipeline_page import send_scheduled
+
+    _emailed_leads(window)
+    window.go_to("outreach")
+    campaigns = window.pages["outreach"].campaigns
+    campaigns.send_method.setCurrentIndex(0)
+    campaigns.auto_previews.setChecked(False)
+    campaigns.delay.setValue(0)
+    window.state.settings["warmup_enabled"] = False
+    campaigns.send()
+    drain(campaigns.runner)
+    db = window.state.db
+    first = db.counts()["messages"]
+    assert first > 0
+
+    settings = dict(window.state.settings, email_delay=0, warmup_enabled=False)
+    outreach = window.state.outreach()
+    pipeline = window.state.make_pipeline()
+    outreach.attach(pipeline)
+    from send_schedule import SendPlan
+
+    later = datetime.now() + timedelta(days=4)
+    result = send_scheduled(db, outreach, pipeline, SendPlan.from_settings(settings), "",
+                            settings, followups=True, queued=False,
+                            ignore_window=True, progress=lambda _m: None, now=later)
+    assert result["sent"] == first
+    steps = {m["step"] for key in [r["key"] for r in db.leads()]
+             for m in db.messages_for(key)}
+    assert steps == {0, 1}
+    followup = [m for r in db.leads() for m in db.messages_for(r["key"]) if m["step"] == 1][0]
+    assert followup["subject"].startswith("Re: ")
+
+
+def test_replied_leads_get_no_followups(window):
+    from datetime import datetime, timedelta
+
+    import followups
+
+    _emailed_leads(window)
+    window.go_to("outreach")
+    campaigns = window.pages["outreach"].campaigns
+    campaigns.send_method.setCurrentIndex(0)
+    campaigns.auto_previews.setChecked(False)
+    campaigns.delay.setValue(0)
+    window.state.settings["warmup_enabled"] = False
+    campaigns.send()
+    drain(campaigns.runner)
+    db = window.state.db
+    rows = db.leads(statuses=["emailed"])
+    db.set_status(rows[0]["key"], "replied")
+    due = followups.due_followups(db, days=[3, 7], now=datetime.now() + timedelta(days=4))
+    assert rows[0]["key"] not in {item.lead_key for item in due}
+    assert len(due) == len(rows) - 1
+
+
+def test_schedule_queues_and_autopilot_sends_them(window):
+    _emailed_leads(window)
+    window.go_to("outreach")
+    campaigns = window.pages["outreach"].campaigns
+    campaigns.schedule()
+    db = window.state.db
+    queued = len(db.leads(statuses=["queued"]))
+    assert queued > 0
+
+    window.state.settings.update(email_delay=0, warmup_enabled=False)
+    window.go_to("pipeline")
+    page = window.pages["pipeline"]
+    page.run(queued=True, followups=False, ignore_window=True)
+    drain(page.runner)
+    assert len(db.leads(statuses=["queued"])) == 0
+    assert db.counts()["emailed"] == queued
+
+
+def test_warmup_caps_a_new_address(window):
+    _emailed_leads(window)
+    window.go_to("outreach")
+    campaigns = window.pages["outreach"].campaigns
+    campaigns.send_method.setCurrentIndex(0)
+    campaigns.auto_previews.setChecked(False)
+    campaigns.delay.setValue(0)
+    window.state.settings.update(warmup_enabled=True, warmup_start=1, warmup_step=0)
+    campaigns.send()  # "Yes" queues the rest for later
+    drain(campaigns.runner)
+    db = window.state.db
+    assert db.counts()["emailed"] == 1
+    assert len(db.leads(statuses=["queued"])) >= 1
+
+
+def test_settings_save_follow_up_and_schedule_choices(window):
+    window.go_to("settings")
+    page = window.pages["settings"]
+    page.followup_day_1.setValue(2)
+    page.followup_day_2.setValue(0)
+    page.followup_text_1.setPlainText("Hi {first_name}, any thoughts?")
+    page.window_start.setValue(8)
+    page.send_day_boxes[5].setChecked(True)
+    page.save()
+    s = window.state.settings
+    assert s["followup_days"] == [2]
+    assert s["followup_templates"][0] == "Hi {first_name}, any thoughts?"
+    assert s["send_window_start"] == 8
+    assert 5 in s["send_days"]
+    assert window.state.outreach().templates()[1]  # blank falls back to the default
